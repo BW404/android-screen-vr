@@ -19,6 +19,23 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val pickImage = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> onPicked(uri, "image") }
 
+    private val notifPerm = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted || android.os.Build.VERSION.SDK_INT < 33) requestConsent()
+    }
+    private val consent = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            com.bw404.screenvr.capture.CaptureService.start(this, result.resultCode, result.data!!)
+            VrActivity.start(this, VrActivity.MODE_POPUP)
+        }
+    }
+
+    private fun requestConsent() {
+        val mgr = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        consent.launch(mgr.createScreenCaptureIntent())
+    }
+
     /** Live-tunable copy of the lens params; saved on every slider change. */
     private var tuned: StereoParams = StereoParams()
 
@@ -42,6 +59,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         root.addView(button(getString(R.string.vr_test)) { VrActivity.start(this, VrActivity.MODE_SCREEN) })
         root.addView(button(getString(R.string.pick_video)) { pickVideo.launch(arrayOf("video/*")) })
         root.addView(button(getString(R.string.pick_photo)) { pickImage.launch(arrayOf("image/*")) })
+        root.addView(button(getString(R.string.popup_mode)) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                requestConsent()
+            }
+        })
         root.addView(button(getString(R.string.resume_last)) {
             SettingsStore.loadLastMedia(this)?.let { (uri, kind) ->
                 VrActivity.startWithMedia(this, Uri.parse(uri), kind)

@@ -67,7 +67,19 @@ class VrActivity : Activity() {
         renderer = StereoRenderer()
         renderer.listener = object : StereoRenderer.Listener {
             override fun onTextureReady(st: SurfaceTexture) {
-                runOnUiThread { handleScreenMode(st) }
+                runOnUiThread {
+                    if ((intent.getStringExtra(EXTRA_MODE) ?: MODE_SCREEN) == MODE_POPUP) {
+                        handlePopupMode(st)
+                    } else {
+                        handleScreenMode(st)
+                    }
+                }
+            }
+        }
+        com.bw404.screenvr.capture.CaptureSession.stopListener = object :
+            com.bw404.screenvr.capture.CaptureSession.StopListener {
+            override fun onCaptureStopped() {
+                finish()
             }
         }
         surface.setRenderer(renderer)
@@ -83,6 +95,20 @@ class VrActivity : Activity() {
         setContentView(root, FrameLayout.LayoutParams(-1, -1))
         immersive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Popup mode: mirror the capture feed, cropped to the calibrated pop-up region. */
+    private fun handlePopupMode(st: SurfaceTexture) {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        val w = bounds.width()
+        val h = bounds.height()
+        val region = com.bw404.screenvr.core.SettingsStore.loadPopupRegion(this)
+        com.bw404.screenvr.capture.CaptureSession.attachSurface(this, st, w, h)
+        surface.queueEvent {
+            renderer.setStreamSize(w, h)
+            renderer.enableStream()
+            renderer.sourceUvRect = region.asGLSL_uvRect()
+        }
     }
 
     private fun handleScreenMode(st: SurfaceTexture) {
@@ -151,8 +177,12 @@ class VrActivity : Activity() {
 
     override fun onDestroy() {
         renderer.listener = null
+        com.bw404.screenvr.capture.CaptureSession.stopListener = null
         media?.release()
         media = null
+        if ((intent.getStringExtra(EXTRA_MODE) ?: MODE_SCREEN) == MODE_POPUP) {
+            com.bw404.screenvr.capture.CaptureSession.stop()
+        }
         super.onDestroy()
     }
 }

@@ -5,6 +5,10 @@
     <string name="vr_test">VR test pattern</string>
     <string name="pick_video">Watch video (VR)</string>
     <string name="pick_photo">View photo (VR)</string>
+    <string name="popup_mode">Magnify pop-up window (VR)</string>
+    <string name="capture_notif_title">Screen VR is mirroring</string>
+    <string name="capture_notif_text">Tap Stop when you take the phone out of the box.</string>
+    <string name="capture_stop">Stop VR</string>
     <string name="resume_last">Resume last media</string>
     <string name="lens_settings">Lens settings</string>
     <string name="slider_k1">Distortion k1</string>
