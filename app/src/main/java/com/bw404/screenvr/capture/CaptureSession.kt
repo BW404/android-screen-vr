@@ -1,6 +1,7 @@
 package com.bw404.screenvr.capture
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -29,11 +30,13 @@ object CaptureSession {
     private const val TAG = "CaptureSession"
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
+    private var appContext: Context? = null
 
     val isLive: Boolean get() = projection != null
 
     /** Called by CaptureService after startForeground(); registers the stop callback. */
-    fun setProjection(p: MediaProjection) {
+    fun setProjection(context: Context, p: MediaProjection) {
+        appContext = context.applicationContext
         projection = p
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
@@ -41,6 +44,9 @@ object CaptureSession {
                 teardownDisplay()
                 projection = null
                 stopListener?.onCaptureStopped()
+                // the FGS exists only while capture runs; whatever stopped the
+                // projection (user, system, notification action), end it
+                appContext?.stopService(Intent(appContext, CaptureService::class.java))
             }
         }, Handler(Looper.getMainLooper()))
     }

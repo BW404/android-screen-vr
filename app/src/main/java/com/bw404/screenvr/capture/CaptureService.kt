@@ -48,7 +48,7 @@ class CaptureService : Service() {
             if (resultCode >= 0 && data != null) {
                 val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 try {
-                    CaptureSession.setProjection(mgr.getMediaProjection(resultCode, data))
+                    CaptureSession.setProjection(this, mgr.getMediaProjection(resultCode, data))
                 } catch (e: Exception) {
                     Log.e(TAG, "projection refused", e)
                     stopSelf()
