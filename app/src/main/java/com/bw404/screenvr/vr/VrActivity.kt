@@ -3,8 +3,11 @@ package com.bw404.screenvr.vr
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -12,27 +15,45 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import com.bw404.screenvr.R
+import com.bw404.screenvr.core.SettingsStore
+import com.bw404.screenvr.media.MediaBridge
 
 /**
  * Fullscreen, landscape, FLAG_SECURE (so screen capture sees black instead of
  * this view — the feedback-loop suppression the whole design rests on).
+ *
+ * Mode "screen": plays/paints the media chosen in MainActivity.
+ * Mode "popup":  (Task 6) draws the MediaProjection stream cropped to the
+ *                pop-up window region.
  */
 class VrActivity : Activity() {
 
     companion object {
         const val EXTRA_MODE = "mode"
+        const val EXTRA_URI = "uri"
+        const val EXTRA_KIND = "kind"
         const val MODE_SCREEN = "screen"
         const val MODE_POPUP = "popup"
+        private const val TAG = "VrActivity"
 
         fun start(ctx: Context, mode: String) {
             ctx.startActivity(Intent(ctx, VrActivity::class.java)
                 .putExtra(EXTRA_MODE, mode)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
+
+        fun startWithMedia(ctx: Context, uri: Uri, kind: String) {
+            ctx.startActivity(Intent(ctx, VrActivity::class.java)
+                .putExtra(EXTRA_MODE, MODE_SCREEN)
+                .putExtra(EXTRA_URI, uri.toString())
+                .putExtra(EXTRA_KIND, kind)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
     }
 
     private lateinit var renderer: StereoRenderer
     private lateinit var surface: GLSurfaceViewProxy
+    private var media: MediaBridge? = null
     private var lastVolumeDown = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,17 +65,51 @@ class VrActivity : Activity() {
         surface = GLSurfaceViewProxy(this)
         surface.setEGLContextClientVersion(3)
         renderer = StereoRenderer()
+        renderer.listener = object : StereoRenderer.Listener {
+            override fun onTextureReady(st: SurfaceTexture) {
+                runOnUiThread { handleScreenMode(st) }
+            }
+        }
         surface.setRenderer(renderer)
         surface.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         root.addView(surface, FrameLayout.LayoutParams(-1, -1))
-        val exit = Button(this).apply { text = getString(R.string.exit_vr) }
-        exit.setOnClickListener { finish() }
-        root.addView(exit, FrameLayout.LayoutParams(
+
+        val exit = Button(this).apply { text = getString(R.string.exit_vr); setOnClickListener { finish() } }
+        val exitParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { setMargins(0, 0, 0, 48) })
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL)
+        exitParams.setMargins(0, 0, 0, 48)
+        root.addView(exit, exitParams)
         setContentView(root, FrameLayout.LayoutParams(-1, -1))
         immersive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun handleScreenMode(st: SurfaceTexture) {
+        if ((intent.getStringExtra(EXTRA_MODE) ?: MODE_SCREEN) != MODE_SCREEN) return // popup wired in Task 6
+        val uriStr = intent.getStringExtra(EXTRA_URI)
+        val kind = intent.getStringExtra(EXTRA_KIND)
+        if (uriStr == null || kind == null) {
+            Log.i(TAG, "screen mode with no media: test pattern stays")
+            return
+        }
+        try {
+            val uri = Uri.parse(uriStr)
+            val bridge = MediaBridge(st)
+            media = bridge
+            if (kind == "video") {
+                val size = bridge.playVideo(this, uri)
+                surface.queueEvent {
+                    renderer.setStreamSize(size.width, size.height)
+                    renderer.enableStream()
+                }
+            } else {
+                val bmp = bridge.decodeImage(this, uri)
+                surface.queueEvent { renderer.showBitmap(bmp) }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "screen mode failed", e)
+        }
     }
 
     private fun immersive() {
@@ -91,5 +146,13 @@ class VrActivity : Activity() {
         super.onResume()
         surface.onResume()
         immersive()
+        renderer.params = SettingsStore.loadParams(this)
+    }
+
+    override fun onDestroy() {
+        renderer.listener = null
+        media?.release()
+        media = null
+        super.onDestroy()
     }
 }

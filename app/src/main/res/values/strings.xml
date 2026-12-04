@@ -3,4 +3,12 @@
     <string name="app_name">Screen VR</string>
     <string name="exit_vr">Exit VR</string>
     <string name="vr_test">VR test pattern</string>
+    <string name="pick_video">Watch video (VR)</string>
+    <string name="pick_photo">View photo (VR)</string>
+    <string name="resume_last">Resume last media</string>
+    <string name="lens_settings">Lens settings</string>
+    <string name="slider_k1">Distortion k1</string>
+    <string name="slider_k2">Distortion k2</string>
+    <string name="slider_eye_gap">Eye separation</string>
+    <string name="slider_zoom">Zoom</string>
 </resources>
