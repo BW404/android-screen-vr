@@ -1,0 +1,17 @@
+# Build outputs
+build/
+.gradle/
+*.apk
+
+# Android SDK local config
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# OS
+Thumbs.db
+
+# Toolchain scratch
+.toolchain/*.zip
