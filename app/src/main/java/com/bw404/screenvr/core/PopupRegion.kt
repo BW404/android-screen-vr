@@ -49,9 +49,17 @@ data class PopupRegion(
     }
 }
 
-/** Parses CSV `v1;l;t;r;b`; anything unparseable falls back to a full-screen region. */
+/**
+ * Parses CSV `v1;l;t;r;b`; anything unparseable or non-finite falls back to a
+ * full-screen region; parseable-but-crazy values are clamped on load so
+ * corrupted prefs can never reach the sampler (review fix).
+ */
 fun parsePopupRegion(s: String): PopupRegion = runCatching {
     val parts = s.split(";")
     require(parts.size == 5 && parts[0] == "1")
-    PopupRegion(parts[1].trim().toFloat(), parts[2].trim().toFloat(), parts[3].trim().toFloat(), parts[4].trim().toFloat())
+    val r = PopupRegion(
+        parts[1].trim().toFloat(), parts[2].trim().toFloat(),
+        parts[3].trim().toFloat(), parts[4].trim().toFloat())
+    require(listOf(r.l, r.t, r.r, r.b).all { it.isFinite() })
+    r.clamped()
 }.getOrDefault(PopupRegion(0f, 0f, 1f, 1f))

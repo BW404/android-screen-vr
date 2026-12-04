@@ -20,8 +20,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> onPicked(uri, "image") }
 
     private val notifPerm = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted || android.os.Build.VERSION.SDK_INT < 33) requestConsent()
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+        // denial is fine: the foreground service still runs, its notification is
+        // just suppressed — popup mode remains usable, so proceed regardless
+        requestConsent()
     }
     private val consent = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
@@ -55,6 +57,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
             setPadding(48, 96, 48, 48)
         }
         root.addView(TextView(this).apply { text = getString(R.string.app_name); textSize = 22f })
+
+        val firstLaunch = SettingsStore.loadLastMedia(this) == null
+        val help = TextView(this).apply {
+            text = getString(
+                if (firstLaunch) R.string.help_first else R.string.help_back)
+            textSize = 13f
+            setPadding(0, 8, 0, 24)
+        }
+        root.addView(help)
+        if (firstLaunch) {
+            // Review Focus 5: first launch opens the video picker instead of dead-ending
+            window.decorView.post { pickVideo.launch(arrayOf("video/*")) }
+        }
 
         root.addView(button(getString(R.string.vr_test)) { VrActivity.start(this, VrActivity.MODE_SCREEN) })
         root.addView(button(getString(R.string.pick_video)) { pickVideo.launch(arrayOf("video/*")) })

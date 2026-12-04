@@ -99,6 +99,17 @@ class CalibrateView(context: Context) : View(context) {
         reset()
     }
 
+    /** reset() built the default rect from fallback dimensions; rebuild once real size is known. */
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (usedFallbackDims && w > 0 && h > 0) {
+            usedFallbackDims = false
+            reset()
+        }
+    }
+
+    private var usedFallbackDims = true
+
     fun reset() {
         // default: centered 40% of width, 50% of height
         rect = RectF(wF() * 0.30f, hF() * 0.25f, wF() * 0.70f, hF() * 0.75f)

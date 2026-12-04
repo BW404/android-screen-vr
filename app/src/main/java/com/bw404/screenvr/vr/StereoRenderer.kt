@@ -13,15 +13,68 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * The stereo engine. Draws the same content once per eye through a CPU-warped
- * mesh that pre-compensates the lenses' pincushion: flat-corner coordinates
- * are pushed outward by (1 + k1*r^2 + k2*r^4), normalized so the mesh's
- * corners land exactly on the eye viewport's corners.
+ * One warped stereo mesh: vertex k holds interleaved [px, py, fx, fy] —
+ * displaced NDC position followed by the flat content coordinate it came
+ * from. The renderer binds it with stride 16.
+ */
+data class MeshData(val interleaved: FloatArray, val indices: ShortArray) {
+    /** stride-16 layout: quad vertex layout = 2 pos + 2 flat floats. */
+    val vertexCount: Int get() = interleaved.size / 4
+    val indexCount: Int get() = indices.size
+}
+
+/**
+ * Pure mesh math, extracted from the renderer so the stride-16 interleave
+ * layout and corner-pinning are unit-testable.
+ *
+ * Vertices are displaced by (1 + k1*r^2 + k2*r^4)/g(corner): flat corners
+ * (r = sqrt(2)) land exactly on the eye viewport's corners, edges pull in —
+ * the barrel compensation for the lenses' pincushion.
+ */
+fun meshData(params: StereoParams, grid: Int): MeshData {
+    val vertCount = (grid + 1) * (grid + 1)
+    val interleaved = FloatArray(vertCount * 4)
+    val gCorner = 1f + params.k1 * 2f + params.k2 * 4f // factor at r=sqrt(2)
+    var i = 0
+    for (iy in 0..grid) {
+        for (ix in 0..grid) {
+            val fx = (ix.toFloat() / grid) * 2f - 1f
+            val fy = (iy.toFloat() / grid) * 2f - 1f
+            val r2 = fx * fx + fy * fy
+            val gg = (1f + params.k1 * r2 + params.k2 * r2 * r2) / gCorner
+            val base = i * 4
+            interleaved[base] = fx * gg
+            interleaved[base + 1] = fy * gg
+            interleaved[base + 2] = fx
+            interleaved[base + 3] = fy
+            i++
+        }
+    }
+    val indices = ShortArray(grid * grid * 6)
+    var ii = 0
+    for (iy in 0 until grid) {
+        for (ix in 0 until grid) {
+            val a = (iy * (grid + 1) + ix).toShort()
+            indices[ii++] = a
+            indices[ii++] = (a.toInt() + 1).toShort()
+            indices[ii++] = (a.toInt() + grid + 2).toShort()
+            indices[ii++] = a
+            indices[ii++] = (a.toInt() + grid + 2).toShort()
+            indices[ii++] = (a.toInt() + grid + 1).toShort()
+        }
+    }
+    return MeshData(interleaved, indices)
+}
+
+/**
+ * The stereo engine. Draws the same content once per eye through the warped
+ * mesh; see [meshData] for the distortion math.
  *
  * Two texture paths share the mesh: an external-OES SurfaceTexture fed by a
  * video decoder (VR Screen mode) or the screen capture (Pop-up mode), and a
  * plain 2D bitmap (photos, and the built-in test pattern). Whichever was
- * loaded last is drawn.
+ * loaded last is drawn. The producer's transform matrix is applied to the uv
+ * so the OES path stays correct for any decoder orientation.
  */
 class StereoRenderer : GLSurfaceView.Renderer {
 
@@ -46,15 +99,25 @@ class StereoRenderer : GLSurfaceView.Renderer {
             meshDirty = true
         }
 
-    private var prog2D = 0
-    private var progOES = 0
+    private class GlProgram(val id: Int) {
+        private val locs = HashMap<String, Int>()
+        fun uni(name: String): Int = locs.getOrPut(name) { GLES30.glGetUniformLocation(id, name) }
+        fun attr(name: String): Int = locs.getOrPut("@$name") { GLES30.glGetAttribLocation(id, name) }
+    }
+
+    private var prog2D: GlProgram? = null
+    private var progOES: GlProgram? = null
     private var meshVbo = 0
     private var idxVbo = 0
-    private var meshIndexCount = 0
+    private var usedMeshIndexCount = 0
     private var bitmapTex = 0
     private var oesTex = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var lastTimestamp = Long.MIN_VALUE
+    private val texMatrix = FloatArray(16)
+
+    /** Bitmap currently on the 2D path (re-uploaded if EGL context is lost). */
+    private var currentBitmap: Bitmap? = null
 
     @Volatile private var drawOes = false
     @Volatile private var bitmapWidth = 0
@@ -66,17 +129,32 @@ class StereoRenderer : GLSurfaceView.Renderer {
     @Volatile private var meshDirty = true
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        prog2D = buildProgram(VrShaders.VERTEX, VrShaders.FRAG_2D)
-        progOES = buildProgram(VrShaders.VERTEX, VrShaders.FRAG_OES)
+        prog2D = GlProgram(buildProgram(VrShaders.VERTEX, VrShaders.FRAG_2D))
+        progOES = GlProgram(buildProgram(VrShaders.VERTEX, VrShaders.FRAG_OES))
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+
+        // EGL context may be brand-new (GLSurfaceView drops it on pause by
+        // default): discard stale buffer names and force a mesh re-upload.
+        meshVbo = 0
+        idxVbo = 0
+        usedMeshIndexCount = 0
+        meshDirty = true
+
         bitmapTex = genTexture(GLES30.GL_TEXTURE_2D)
         oesTex = genTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
-        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
-        uploadTestPattern()
-        val st = SurfaceTexture(oesTex)
-        surfaceTexture = st
-        listener?.onTextureReady(st)
+        val existing = surfaceTexture
+        if (existing == null) {
+            val st = SurfaceTexture(oesTex)
+            surfaceTexture = st
+            listener?.onTextureReady(st)
+        } else {
+            // reuse the consumer; consumers (media bridge / capture) keep their
+            // references working across the context loss
+            existing.attachToGLContext(oesTex)
+        }
+        val bmp = currentBitmap
+        if (bmp != null && !bmp.isRecycled) showBitmap(bmp) else uploadTestPattern()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -96,6 +174,7 @@ class StereoRenderer : GLSurfaceView.Renderer {
                 if (ts != lastTimestamp && ts != 0L) {
                     lastTimestamp = ts
                     st.updateTexImage()
+                    st.getTransformMatrix(texMatrix)
                 }
             }
         }
@@ -104,24 +183,26 @@ class StereoRenderer : GLSurfaceView.Renderer {
         for (eye in 0..1) {
             val halfW = viewWidth / 2
             GLES30.glViewport(if (eye == 0) 0 else halfW, 0, halfW, viewHeight)
-            val program = if (drawOes) progOES else prog2D
-            GLES30.glUseProgram(program)
+            val program = (if (drawOes) progOES else prog2D) ?: continue
+            GLES30.glUseProgram(program.id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             if (drawOes) {
                 GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+                GLES30.glUniformMatrix4fv(program.uni("uTexMat"), 1, false, texMatrix, 0)
             } else {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bitmapTex)
+                GLES30.glUniformMatrix4fv(program.uni("uTexMat"), 1, false, IDENTITY4, 0)
             }
             setUniforms(program, p, u0, v0, u1, v1, if (eye == 0) -1f else +1f)
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshVbo)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, idxVbo)
-            val posLoc = GLES30.glGetAttribLocation(program, "aPos")
-            val flatLoc = GLES30.glGetAttribLocation(program, "aFlat")
+            val posLoc = program.attr("aPos")
+            val flatLoc = program.attr("aFlat")
             GLES30.glEnableVertexAttribArray(posLoc)
             GLES30.glVertexAttribPointer(posLoc, 2, GLES30.GL_FLOAT, false, 16, 0)
             GLES30.glEnableVertexAttribArray(flatLoc)
             GLES30.glVertexAttribPointer(flatLoc, 2, GLES30.GL_FLOAT, false, 16, 8)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, meshIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, usedMeshIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
             GLES30.glDisableVertexAttribArray(posLoc)
             GLES30.glDisableVertexAttribArray(flatLoc)
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
@@ -145,12 +226,13 @@ class StereoRenderer : GLSurfaceView.Renderer {
         bitmapWidth = bmp.width
         bitmapHeight = bmp.height
         drawOes = false
+        currentBitmap = bmp
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bitmapTex)
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
     }
 
     private fun setUniforms(
-        program: Int, p: StereoParams,
+        program: GlProgram, p: StereoParams,
         u0: Float, v0: Float, u1: Float, v1: Float,
         eyeSign: Float,
     ) {
@@ -170,70 +252,39 @@ class StereoRenderer : GLSurfaceView.Renderer {
         if (contentAspect > 0 && contentAspect > viewAspect) hy = hx * (viewAspect / contentAspect)
         else if (contentAspect > 0) hx = hy * (contentAspect / viewAspect)
         val zoomInv = 1f / p.zoom.coerceAtLeast(0.1f)
-        GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uUvCenter"), (u0 + u1) / 2f, (v0 + v1) / 2f)
-        GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uUvHalf"), hx * zoomInv, hy * zoomInv)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uEyeSign"), eyeSign)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uEyeGap"), p.eyeGap)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTex"), 0)
+        GLES30.glUniform2f(program.uni("uUvCenter"), (u0 + u1) / 2f, (v0 + v1) / 2f)
+        GLES30.glUniform2f(program.uni("uUvHalf"), hx * zoomInv, hy * zoomInv)
+        GLES30.glUniform1f(program.uni("uEyeSign"), eyeSign)
+        GLES30.glUniform1f(program.uni("uEyeGap"), p.eyeGap)
+        GLES30.glUniform1i(program.uni("uTex"), 0)
     }
 
-    /** Builds the warped grid: vertices displaced by (1+k1 r^2+k2 r^4)/g(corner). */
+    /** Rebuilds (or first-builds) the mesh VBO from the pure [meshData] math. */
     private fun rebuildMesh(p: StereoParams) {
-        val g = 8
-        val vertCount = (g + 1) * (g + 1)
-        val pos = FloatArray(vertCount * 2)
-        val flat = FloatArray(vertCount * 2)
-        val gCorner = 1f + p.k1 * 2f + p.k2 * 4f // distortion factor at len=sqrt(2)
-        var i = 0
-        for (iy in 0..g) {
-            for (ix in 0..g) {
-                val fx = (ix.toFloat() / g) * 2f - 1f
-                val fy = (iy.toFloat() / g) * 2f - 1f
-                val r2 = fx * fx + fy * fy
-                val gg = (1f + p.k1 * r2 + p.k2 * r2 * r2) / gCorner
-                pos[i * 2] = fx * gg
-                pos[i * 2 + 1] = fy * gg
-                flat[i * 2] = fx
-                flat[i * 2 + 1] = fy
-                i++
-            }
-        }
-        val idx = ShortArray(g * g * 6)
-        var ii = 0
-        for (iy in 0 until g) {
-            for (ix in 0 until g) {
-                val a = (iy * (g + 1) + ix).toShort()
-                idx[ii++] = a
-                idx[ii++] = (a.toInt() + 1).toShort()
-                idx[ii++] = (a.toInt() + g + 2).toShort()
-                idx[ii++] = a
-                idx[ii++] = (a.toInt() + g + 2).toShort()
-                idx[ii++] = (a.toInt() + g + 1).toShort()
-            }
-        }
-        meshIndexCount = idx.size
+        val mesh = meshData(p, grid = 8)
+        usedMeshIndexCount = mesh.indexCount
         if (meshVbo == 0) {
             val vbos = IntArray(2)
             GLES30.glGenBuffers(2, vbos, 0)
             meshVbo = vbos[0]
             idxVbo = vbos[1]
         }
-        val posData = floatBuffer(pos)
-        val flatData = floatBuffer(flat)
-        val idxData = ByteBuffer.allocateDirect(idx.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-        idxData.put(idx); idxData.position(0)
+        val data = floatBuffer(mesh.interleaved)
+        val idxData = shortBuffer(mesh.indices)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshVbo)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, (pos.size + flat.size) * 4, null, GLES30.GL_STATIC_DRAW)
-        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, pos.size * 4, posData)
-        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, pos.size * 4, flat.size * 4, flatData)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, mesh.interleaved.size * 4, data, GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, idxVbo)
-        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, idx.size * 2, idxData, GLES30.GL_STATIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, mesh.indices.size * 2, idxData, GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
     private fun floatBuffer(values: FloatArray) =
         ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .also { it.put(values); it.position(0) }
+
+    private fun shortBuffer(values: ShortArray) =
+        ByteBuffer.allocateDirect(values.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
             .also { it.put(values); it.position(0) }
 
     /** Black/white checkerboard with colored cross-hairs: distortion errors show immediately. */
@@ -253,6 +304,7 @@ class StereoRenderer : GLSurfaceView.Renderer {
         }
         bmp.setPixels(pixels, 0, size, 0, 0, size, size)
         showBitmap(bmp)
+        currentBitmap = null // a recycled pattern is not worth keeping for re-upload
         bmp.recycle()
     }
 
@@ -288,5 +340,14 @@ class StereoRenderer : GLSurfaceView.Renderer {
         GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
         check(status[0] == GLES30.GL_TRUE) { "shader compile failed: " + GLES30.glGetShaderInfoLog(shader) }
         return shader
+    }
+
+    companion object {
+        private val IDENTITY4 = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f,
+        )
     }
 }

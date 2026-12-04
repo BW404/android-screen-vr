@@ -92,6 +92,28 @@ class VrActivity : Activity() {
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL)
         exitParams.setMargins(0, 0, 0, 48)
         root.addView(exit, exitParams)
+
+        // screen-video mode: mouse-reachable play/pause
+        if ((intent.getStringExtra(EXTRA_MODE) ?: MODE_SCREEN) == MODE_SCREEN &&
+            intent.getStringExtra(EXTRA_KIND) == "video" && intent.getStringExtra(EXTRA_URI) != null
+        ) {
+            val toggle = Button(this).apply {
+                text = getString(R.string.pause)
+                setOnClickListener {
+                    val m = media ?: return@setOnClickListener
+                    if (m.isPlaying()) {
+                        m.pause(); text = getString(R.string.play)
+                    } else {
+                        m.resume(); text = getString(R.string.pause)
+                    }
+                }
+            }
+            val toggleParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL)
+            toggleParams.setMargins(0, 0, 220, 48)
+            root.addView(toggle, toggleParams)
+        }
         setContentView(root, FrameLayout.LayoutParams(-1, -1))
         immersive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -103,6 +125,15 @@ class VrActivity : Activity() {
         val w = bounds.width()
         val h = bounds.height()
         val region = com.bw404.screenvr.core.SettingsStore.loadPopupRegion(this)
+        // The consent service starts asynchronously; retry until the projection
+        // is live so a slow service start can't leave the user in a black VR.
+        if (!com.bw404.screenvr.capture.CaptureSession.isLive) {
+            if (++popupAttachAttempts <= 20) {
+                window.decorView.postDelayed({ handlePopupMode(st) }, 100)
+                return
+            }
+            Log.e(TAG, "projection never became live; showing test pattern")
+        }
         com.bw404.screenvr.capture.CaptureSession.attachSurface(this, st, w, h)
         surface.queueEvent {
             renderer.setStreamSize(w, h)
@@ -111,8 +142,9 @@ class VrActivity : Activity() {
         }
     }
 
+    private var popupAttachAttempts = 0
+
     private fun handleScreenMode(st: SurfaceTexture) {
-        if ((intent.getStringExtra(EXTRA_MODE) ?: MODE_SCREEN) != MODE_SCREEN) return // popup wired in Task 6
         val uriStr = intent.getStringExtra(EXTRA_URI)
         val kind = intent.getStringExtra(EXTRA_KIND)
         if (uriStr == null || kind == null) {
@@ -121,6 +153,7 @@ class VrActivity : Activity() {
         }
         try {
             val uri = Uri.parse(uriStr)
+            media?.release()
             val bridge = MediaBridge(st)
             media = bridge
             if (kind == "video") {

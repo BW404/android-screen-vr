@@ -33,16 +33,18 @@ data class StereoParams(
     }
 }
 
-/** Parses CSV `v1;k1;k2;eyeGap;zoom`; anything unparseable falls back to defaults. */
+/** Parses CSV `v1;k1;k2;eyeGap;zoom`; anything unparseable or non-finite falls back to defaults. */
 fun parseStereoParams(s: String): StereoParams {
     return runCatching {
         val parts = s.split(";")
         require(parts.size == 5 && parts[0] == "1")
-        StereoParams(
-            k1 = parts[1].trim().toFloat(),
-            k2 = parts[2].trim().toFloat(),
-            eyeGap = parts[3].trim().toFloat(),
-            zoom = parts[4].trim().toFloat(),
-        )
+        val k1 = parts[1].trim().toFloat()
+        val k2 = parts[2].trim().toFloat()
+        val eyeGap = parts[3].trim().toFloat()
+        val zoom = parts[4].trim().toFloat()
+        // check BEFORE construction: the constructor coerces +-Infinity into
+        // range, which would launder them into plausible-looking values
+        require(listOf(k1, k2, eyeGap, zoom).all { it.isFinite() })
+        StereoParams(k1, k2, eyeGap, zoom)
     }.getOrDefault(StereoParams())
 }

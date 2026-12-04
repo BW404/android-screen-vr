@@ -9,7 +9,11 @@
     <string name="capture_notif_title">Screen VR is mirroring</string>
     <string name="capture_notif_text">Tap Stop when you take the phone out of the box.</string>
     <string name="capture_stop">Stop VR</string>
+    <string name="help_first">Pick a video or photo to see it in VR. For other apps: put one in pop-up view (Recents > long-press the app), calibrate below, then tap Magnify pop-up window.</string>
+    <string name="help_back">For other apps: Recents > long-press app tile > Open in pop-up view, make sure calibration matches, then tap Magnify pop-up window.</string>
     <string name="calibrate">Calibrate pop-up area</string>
+    <string name="pause">Pause</string>
+    <string name="play">Play</string>
     <string name="calib_save">Save</string>
     <string name="calib_reset">Reset</string>
     <string name="calib_cancel">Cancel</string>

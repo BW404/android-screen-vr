@@ -12,6 +12,7 @@ object VrShaders {
      * aPos: displaced screen position (NDC, inside the per-eye viewport).
      * aFlat: undistorted content coordinates (-1..1); uv is derived from it so
      * zoom/eye-shift stay uniform-driven and never force a mesh rebuild.
+     * uTexMat: the SurfaceTexture transform matrix (identity for the 2D path).
      */
     const val VERTEX = """
         attribute vec2 aPos;
@@ -20,12 +21,14 @@ object VrShaders {
         uniform vec2 uUvHalf;
         uniform float uEyeSign;
         uniform float uEyeGap;
+        uniform mat4 uTexMat;
         varying vec2 v_uv;
         void main() {
             gl_Position = vec4(aPos, 0.0, 1.0);
             vec2 f01 = aFlat * 0.5 + 0.5;
             f01.x += uEyeSign * uEyeGap * uUvHalf.x * 2.0;
-            v_uv = uUvCenter + (f01 - 0.5) * 2.0 * uUvHalf;
+            vec2 uvCrop = uUvCenter + (f01 - 0.5) * 2.0 * uUvHalf;
+            v_uv = (uTexMat * vec4(uvCrop, 0.0, 1.0)).xy;
         }
     """
 
