@@ -66,6 +66,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 requestConsent()
             }
         })
+        root.addView(button(getString(R.string.calibrate)) {
+            com.bw404.screenvr.capture.PopupCalibrateActivity.start(this)
+        })
         root.addView(button(getString(R.string.resume_last)) {
             SettingsStore.loadLastMedia(this)?.let { (uri, kind) ->
                 VrActivity.startWithMedia(this, Uri.parse(uri), kind)

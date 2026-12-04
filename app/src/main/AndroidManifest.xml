@@ -22,6 +22,10 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".capture.PopupCalibrateActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
         <service
             android:name=".capture.CaptureService"
             android:exported="false"
